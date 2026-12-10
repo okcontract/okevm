@@ -1,0 +1,7 @@
+.{
+    .name = .okevm,
+    .version = "0.1.0",
+    .fingerprint = 0x351daddd45f4f8aa,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "third_party", "tests", "README.md", "LICENSE", "NOTICE" },
+}

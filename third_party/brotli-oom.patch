@@ -1,0 +1,27 @@
+--- a/c/enc/block_splitter_inc.h
++++ b/c/enc/block_splitter_inc.h
+@@ -230,0 +231,10 @@
++  /* TODO(eustas): move to arena? */
++  HistogramType* tmp = BROTLI_ALLOC(m, HistogramType, 2);
++
++  if (BROTLI_IS_OOM(m) || BROTLI_IS_NULL(histogram_symbols) ||
++      BROTLI_IS_NULL(u32) || BROTLI_IS_NULL(all_histograms) ||
++      BROTLI_IS_NULL(cluster_size) || BROTLI_IS_NULL(histograms) ||
++      BROTLI_IS_NULL(pairs) || BROTLI_IS_NULL(tmp)) {
++    return;
++  }
++
+@@ -237,9 +246,0 @@
+-  /* TODO(eustas): move to arena? */
+-  HistogramType* tmp = BROTLI_ALLOC(m, HistogramType, 2);
+-
+-  if (BROTLI_IS_OOM(m) || BROTLI_IS_NULL(histogram_symbols) ||
+-      BROTLI_IS_NULL(u32) || BROTLI_IS_NULL(all_histograms) ||
+-      BROTLI_IS_NULL(cluster_size) || BROTLI_IS_NULL(histograms) ||
+-      BROTLI_IS_NULL(pairs) || BROTLI_IS_NULL(tmp)) {
+-    return;
+-  }
+@@ -433,0 +435 @@
++  if (BROTLI_IS_OOM(m) || BROTLI_IS_NULL(histograms)) return;
+@@ -435 +436,0 @@
+-  if (BROTLI_IS_OOM(m) || BROTLI_IS_NULL(histograms)) return;

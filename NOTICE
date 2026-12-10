@@ -1,0 +1,33 @@
+okevm
+Copyright 2026 OKcontract Pte. Ltd.
+
+Licensed under the Apache License, Version 2.0.
+
+okevm includes libsecp256k1 0.8.0, distributed under the MIT license.
+Copyright (c) 2013 Pieter Wuille and contributors.
+See third_party/secp256k1/COPYING and the source files for the full notices.
+
+okevm includes MCL 4.43, distributed under the BSD-3-Clause license.
+Copyright (c) 2015 MITSUNARI Shigeo. All rights reserved.
+MCL includes portions of Xbyak, cybozulib and Lifted-ElGamal under BSD-3-Clause.
+See third_party/mcl/COPYRIGHT and the source files for the full notices.
+
+okevm includes C-KZG 2.1.8 and BLST under the Apache License, Version 2.0.
+C-KZG source files include Copyright 2024 Benjamin Edgington.
+BLST is Copyright Supranational LLC.
+See third_party/c-kzg/LICENSE, third_party/blst/LICENSE and their source files.
+
+okevm includes Brotli revision f4153a09f87cbb9c826d8fc12c74642bb2d879ea
+for Arbitrum One posting costs, distributed under the MIT license.
+Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
+See third_party/brotli/LICENSE and the source files for the full notices.
+The retained third_party/brotli-oom.patch checks allocation failure ahead of
+pointer arithmetic; see third_party/brotli-source.json for provenance.
+
+The FastLZ size estimator is derived from OP-Reth's op-revm, revision
+e16bffa18420c86dbab693097bc33117f74a5f7d, distributed under the MIT license.
+Copyright (c) 2021-2026 draganrakita. See third_party/op-revm/LICENSE.
+
+The Base native components and storage operations follow Base v1.5.5, revision
+41f220f983445918a7c957269bb9b2b9bff9d0eb, distributed under the MIT license.
+Copyright (c) 2025 Base. See third_party/base/LICENSE.

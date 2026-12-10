@@ -1,0 +1,24 @@
+{
+  "source": "c-kzg/src/trusted_setup.txt",
+  "repository": "https://github.com/ethereum/c-kzg-4844",
+  "revision": "e125905e5e01186e6ccb7a0ced4845bf7eddbcfe",
+  "sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "format": "4096 G1 Lagrange, 65 G2 monomial, 4096 G1 monomial compressed points",
+  "groups": {
+    "g1_lagrange": {
+      "points": 4096,
+      "bytes": 196608,
+      "sha256": "52c7615a9bd3eb20df67eb5a81ee701c96787c82a5ff638740b54fbadfde960b"
+    },
+    "g2_monomial": {
+      "points": 65,
+      "bytes": 6240,
+      "sha256": "d0d2cbf40c8f01e707f1c0b9ac1dbbceb89a18041cbce09eb3ec025d5ecd6d43"
+    },
+    "g1_monomial": {
+      "points": 4096,
+      "bytes": 196608,
+      "sha256": "08797579f6cfd5788eddc1a215d64dcfabd04acbcaf2953fb2c1afb830f43315"
+    }
+  }
+}

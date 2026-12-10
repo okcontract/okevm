@@ -1,0 +1,6 @@
+[invariant]
+runs = 2
+depth = 3
+
+[profile.strict.invariant]
+fail_on_revert = true

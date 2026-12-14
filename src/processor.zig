@@ -5,16 +5,19 @@ const state = @import("state.zig");
 const transaction = @import("transaction.zig");
 const engine = @import("vm.zig");
 const Executor = @import("executor.zig").Executor;
+const TestHost = @import("executor.zig").TestHost;
 const rules = @import("tx_rules.zig");
 const op_fees = @import("op_fees.zig");
 pub const Receipt = @import("receipt.zig").Receipt;
 pub const Outcome = union(enum) { invalid: rules.Invalid, executed: Receipt };
 
 /// Reuses journal and frame/crypto buffers for transactions on one world. The
-/// world and its allocator outlive this processor. Each result owns its data;
-/// callers destroy executed receipts. Sender authentication and block/header
+/// world and its allocator outlive this processor. Callers own and destroy
+/// executed receipts. Sender authentication and block/header
 /// validation are explicit input contracts at this decoded-transaction entry.
 pub const Processor = struct {
+    pub const TestOutcome = union(enum) { invalid: rules.Invalid, executed: engine.Result };
+    const Execution = struct { result: engine.Result, created: ?state.Address };
     const OpCache = struct { number: u64, parameters: op_fees.Parameters };
 
     world: *state.World,
@@ -97,46 +100,58 @@ pub const Processor = struct {
         return outcome;
     }
 
-    /// Select the finite chain policy once at transaction entry. Compile-time
-    /// specialization keeps rollup fee snapshots/metadata off Ethereum's
-    /// ordinary settlement stack and removes repeated optional-OP branches.
-    fn executeForProfile(self: *Processor, comptime profile: @import("profile.zig").Profile, tx: rules.Decoded, metadata: if (profile == .ethereum) void else ?*const rules.Op, block: rules.Block, usage: *rules.Usage) !Outcome {
-        if (self.running) return error.ProcessorAlreadyRunning;
-        if (self.world.transaction_active) return error.WorldInUse;
-        if (!profile.acceptsFork(block.fork) or !profile.acceptsChainId(block.chain_id)) return error.InvalidExecutionProfile;
-        if (usage.unreserved_gas != 0 or block.gas_limit > std.math.maxInt(i64) or (profile == .ethereum and block.fork.atLeast(.cancun) and block.blob_base_fee == 0) or usage.gas > block.gas_limit or usage.blob_gas > profile.maxBlobGas(block.fork) or (profile != .ethereum and usage.da_footprint > block.gas_limit)) return error.InvalidBlockEnvironment;
-        if (tx.kind.isArbitrum()) return .{ .invalid = .unsupported_transaction_type };
-        if (tx.kind == .deposit) {
-            if (profile != .ethereum) {
-                if (metadata == null or metadata.?.deposit == null) return .{ .invalid = .missing_deposit };
-                self.running = true;
-                defer self.running = false;
-                return self.executeDeposit(tx, metadata.?.deposit.?, block, usage);
-            } else return .{ .invalid = .unsupported_transaction_type };
-        }
-        var rollup: ?op_fees.Charge = null;
-        var additional_cost: u256 = 0;
-        if (profile != .ethereum) {
-            if (tx.kind == .blob) return .{ .invalid = .unsupported_transaction_type };
-            const extra = metadata orelse return .{ .invalid = .missing_enveloped_transaction };
-            if (extra.deposit != null) return .{ .invalid = .unexpected_deposit };
-            const envelope = extra.envelope orelse return .{ .invalid = .missing_enveloped_transaction };
-            if (self.op_cache == null) {
-                const cache = try self.world.allocator.create(OpCache);
-                cache.* = .{ .number = block.number, .parameters = op_fees.Parameters.read(self.world) };
-                self.op_cache = cache;
-            } else if (self.op_cache.?.number != block.number) self.op_cache.?.* = .{ .number = block.number, .parameters = op_fees.Parameters.read(self.world) };
-            rollup = try op_fees.quote(self.op_cache.?.parameters, envelope, tx.gas_limit);
-            if (rollup.?.da_footprint > block.gas_limit - usage.da_footprint) return .{ .invalid = .block_da_limit };
-            additional_cost = rollup.?.l1_fee + rollup.?.operator_upfront;
-        }
-        const charge = switch (if (profile == .ethereum) rules.validate(self.world, tx, block, usage.*) else rules.validateWithAdditionalCost(self.world, tx, block, usage.*, additional_cost)) {
+    /// Admit a signed test transaction with zero base fee and
+    /// no fee transfers. Gas metering and nonce/authorization effects still
+    /// apply. The result and context logs borrow the processor until its next
+    /// execution or deinit. No consensus receipt or block usage is produced.
+    pub fn executeTest(self: *Processor, tx: rules.Decoded, env: *const TestHost.Environment, hashes: []const engine.BlockHash) !TestOutcome {
+        const spec: @import("profile.zig").Rules = env.rules orelse .{ .fork = self.executor.config.fork, .profile = self.executor.config.profile };
+        var block: rules.Block = .{
+            .chain_id = env.chain_id,
+            .number = std.math.cast(u64, env.block_number) orelse return error.InvalidBlockEnvironment,
+            .timestamp = std.math.cast(u64, env.timestamp) orelse return error.InvalidBlockEnvironment,
+            .coinbase = @truncate(env.coinbase),
+            .gas_limit = std.math.cast(u64, env.block_gas_limit) orelse return error.InvalidBlockEnvironment,
+            .base_fee = 0,
+            .blob_base_fee = env.blob_base_fee,
+            .prev_randao = env.prev_randao,
+            .block_hashes = hashes,
+            .fork = spec.fork,
+            .profile = spec.profile,
+        };
+        try self.checkEnvironment(block, .{});
+        const validation = rules.validateTest(self.world, tx, block);
+        try self.world.requireAvailable();
+        var charge = switch (validation) {
             .invalid => |reason| return .{ .invalid = reason },
             .ready => |charge| charge,
         };
         self.running = true;
         defer self.running = false;
-        const options: transaction.Options = .{ .sender = tx.sender, .recipient = tx.to, .coinbase = block.coinbase, .access_list = tx.access_list, .fork = block.fork, .profile = profile };
+        // vm.fee and vm.txGasPrice affect opcode reads, never admission.
+        if (env.base_fee_overridden) block.base_fee = env.base_fee;
+        if (env.gas_price_overridden) charge.effective_gas_price = env.gas_price;
+        const execution = self.runAdmitted(tx, block, charge) catch |err| {
+            if (err != error.OutOfMemory) try self.world.requireAvailable();
+            return err;
+        };
+        const context = &self.context.?;
+        errdefer context.abort();
+        try context.commit();
+        return .{ .executed = execution.result };
+    }
+
+    inline fn checkEnvironment(self: *const Processor, block: rules.Block, usage: rules.Usage) !void {
+        if (self.running) return error.ProcessorAlreadyRunning;
+        if (self.world.transaction_active) return error.WorldInUse;
+        if (!block.profile.acceptsFork(block.fork) or !block.profile.acceptsChainId(block.chain_id)) return error.InvalidExecutionProfile;
+        if (usage.unreserved_gas != 0 or block.gas_limit > std.math.maxInt(i64) or (block.profile == .ethereum and block.fork.atLeast(.cancun) and block.blob_base_fee == 0) or usage.gas > block.gas_limit or usage.blob_gas > block.profile.maxBlobGas(block.fork) or (block.profile != .ethereum and usage.da_footprint > block.gas_limit)) return error.InvalidBlockEnvironment;
+    }
+
+    // Admission chooses the upfront cost. Both entries run the same EVM
+    // message, leaving the journal open for settlement or a test commit.
+    inline fn runAdmitted(self: *Processor, tx: rules.Decoded, block: rules.Block, charge: rules.Charge) !Execution {
+        const options: transaction.Options = .{ .sender = tx.sender, .recipient = tx.to, .coinbase = block.coinbase, .access_list = tx.access_list, .fork = block.fork, .profile = block.profile };
         if (self.context) |*context| try context.restart(options) else self.context = try .init(self.world, options);
         const context = &self.context.?;
         errdefer context.abort();
@@ -144,7 +159,7 @@ pub const Processor = struct {
         defer self.executor.config = old_config;
         self.executor.config.chain_id = block.chain_id;
         self.executor.config.fork = block.fork;
-        self.executor.config.profile = profile;
+        self.executor.config.profile = block.profile;
         self.executor.config.block_number = block.number;
         self.executor.config.timestamp = block.timestamp;
         self.executor.config.coinbase = block.coinbase;
@@ -176,6 +191,49 @@ pub const Processor = struct {
             if (result.status == .success) created = deployment.address;
         }
         if (result.gas_refund < 0) return error.NegativeTransactionRefund;
+        return .{ .result = result, .created = created };
+    }
+
+    /// Select the finite chain policy once at transaction entry. Compile-time
+    /// specialization keeps rollup fee snapshots/metadata off Ethereum's
+    /// ordinary settlement stack and removes repeated optional-OP branches.
+    fn executeForProfile(self: *Processor, comptime profile: @import("profile.zig").Profile, tx: rules.Decoded, metadata: if (profile == .ethereum) void else ?*const rules.Op, block: rules.Block, usage: *rules.Usage) !Outcome {
+        try self.checkEnvironment(block, usage.*);
+        if (tx.kind.isArbitrum()) return .{ .invalid = .unsupported_transaction_type };
+        if (tx.kind == .deposit) {
+            if (profile != .ethereum) {
+                if (metadata == null or metadata.?.deposit == null) return .{ .invalid = .missing_deposit };
+                self.running = true;
+                defer self.running = false;
+                return self.executeDeposit(tx, metadata.?.deposit.?, block, usage);
+            } else return .{ .invalid = .unsupported_transaction_type };
+        }
+        var rollup: ?op_fees.Charge = null;
+        var additional_cost: u256 = 0;
+        if (profile != .ethereum) {
+            if (tx.kind == .blob) return .{ .invalid = .unsupported_transaction_type };
+            const extra = metadata orelse return .{ .invalid = .missing_enveloped_transaction };
+            if (extra.deposit != null) return .{ .invalid = .unexpected_deposit };
+            const envelope = extra.envelope orelse return .{ .invalid = .missing_enveloped_transaction };
+            if (self.op_cache == null) {
+                const cache = try self.world.allocator.create(OpCache);
+                cache.* = .{ .number = block.number, .parameters = op_fees.Parameters.read(self.world) };
+                self.op_cache = cache;
+            } else if (self.op_cache.?.number != block.number) self.op_cache.?.* = .{ .number = block.number, .parameters = op_fees.Parameters.read(self.world) };
+            rollup = try op_fees.quote(self.op_cache.?.parameters, envelope, tx.gas_limit);
+            if (rollup.?.da_footprint > block.gas_limit - usage.da_footprint) return .{ .invalid = .block_da_limit };
+            additional_cost = rollup.?.l1_fee + rollup.?.operator_upfront;
+        }
+        const charge = switch (if (profile == .ethereum) rules.validate(self.world, tx, block, usage.*) else rules.validateWithAdditionalCost(self.world, tx, block, usage.*, additional_cost)) {
+            .invalid => |reason| return .{ .invalid = reason },
+            .ready => |charge| charge,
+        };
+        self.running = true;
+        defer self.running = false;
+        const execution = try self.runAdmitted(tx, block, charge);
+        const context = &self.context.?;
+        errdefer context.abort();
+        const result = execution.result;
         const fees = rules.settleWithFloor(tx.gas_limit, result.gas_remaining, @intCast(result.gas_refund), charge.effective_gas_price, charge.priority_fee, charge.calldata_floor);
         try credit(context, tx.sender, fees.sender_refund);
         // Even a zero tip touches a preexisting empty beneficiary for EIP-161.
@@ -191,7 +249,7 @@ pub const Processor = struct {
             op_receipt = .{ .l1_fee = extra.l1_fee, .operator_fee = operator_fee, .base_fee = base_fee, .da_footprint = extra.da_footprint, .da_footprint_scalar = extra.parameters.da_footprint_scalar };
         }
         const cumulative = usage.gas + fees.gas_used; // bounded by validation
-        var receipt = try Receipt.clone(self.world.allocator, tx, result, context.logs.items, fees, charge, cumulative, created, block.blob_base_fee);
+        var receipt = try Receipt.clone(self.world.allocator, tx, result, context.logs.items, fees, charge, cumulative, execution.created, block.blob_base_fee);
         errdefer receipt.deinit();
         if (op_receipt) |extra| {
             const owned = try self.world.allocator.create(@import("receipt.zig").Op);

@@ -96,6 +96,9 @@ pub const TestHost = struct {
         prev_randao: u256 = 0,
         base_fee: u256 = 0,
         blob_base_fee: u256 = 0,
+        // Only explicit opcode overrides carry into signed test transactions.
+        base_fee_overridden: bool = false,
+        gas_price_overridden: bool = false,
         rules: ?@import("profile.zig").Rules = null,
         arbitrum: ?engine.ArbitrumContext = null,
 

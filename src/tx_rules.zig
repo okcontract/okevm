@@ -184,14 +184,22 @@ fn senderSnapshot(world: *state.World, address: state.Address) SenderState {
 /// A value-only rule kernel: snapshot acquisition is outside this closure, so
 /// later capture/proofs need not import the world's map implementation.
 pub fn validateSnapshot(sender: SenderState, tx: Decoded, block: Block, usage: Usage) Validation {
-    return validateSnapshotCore(false, sender, tx, block, usage, 0);
+    return validateSnapshotCore(.standard, sender, tx, block, usage, 0);
 }
 
 pub fn validateSnapshotWithAdditionalCost(sender: SenderState, tx: Decoded, block: Block, usage: Usage, additional_cost: u256) Validation {
-    return validateSnapshotCore(true, sender, tx, block, usage, additional_cost);
+    return validateSnapshotCore(.additional, sender, tx, block, usage, additional_cost);
 }
 
-fn validateSnapshotCore(comptime extra_cost: bool, sender: SenderState, tx: Decoded, block: Block, usage: Usage, additional_cost: u256) Validation {
+/// Test transactions still validate the signed prices and expose GASPRICE,
+/// but only the transfer value must be affordable. No gas is bought.
+pub fn validateTest(world: *state.World, tx: Decoded, block: Block) Validation {
+    return validateSnapshotCore(.value_only, senderSnapshot(world, tx.sender), tx, block, .{}, 0);
+}
+
+const Payment = enum { standard, additional, value_only };
+
+fn validateSnapshotCore(comptime payment: Payment, sender: SenderState, tx: Decoded, block: Block, usage: Usage, additional_cost: u256) Validation {
     if (block.profile == .arbitrum_elara) return .{ .invalid = .unsupported_transaction_type };
     std.debug.assert(usage.gas <= block.gas_limit and usage.blob_gas <= block.profile.maxBlobGas(block.fork));
     // Force-included deposits use their separate mint/nonce/failure phase.
@@ -244,10 +252,11 @@ fn validateSnapshotCore(comptime extra_cost: bool, sender: SenderState, tx: Deco
         blob_fee = @as(u512, block.blob_base_fee) * blob_gas;
         maximum_blob_fee = @as(u512, blob.max_fee) * blob_gas;
     } else if (tx.blob != null) return .{ .invalid = .unexpected_blob_fields };
-    const worst_cost = @as(u512, maximum_fee) * tx.gas_limit + maximum_blob_fee + tx.value + if (extra_cost) additional_cost else 0;
+    const extra = if (payment == .additional) additional_cost else 0;
+    const worst_cost = if (payment == .value_only) tx.value else @as(u512, maximum_fee) * tx.gas_limit + maximum_blob_fee + tx.value + extra;
     if (worst_cost > sender.balance) return .{ .invalid = .insufficient_balance };
     const effective = block.base_fee + priority; // <= maximum_fee
-    const upfront = @as(u512, effective) * tx.gas_limit + blob_fee + if (extra_cost) additional_cost else 0;
+    const upfront = if (payment == .value_only) 0 else @as(u512, effective) * tx.gas_limit + blob_fee + extra;
     return .{ .ready = .{
         .intrinsic_gas = @intCast(quote.gas),
         .initcode_gas = if (tx.to == null) initcodeGas(tx.data.len) else 0,
@@ -255,7 +264,7 @@ fn validateSnapshotCore(comptime extra_cost: bool, sender: SenderState, tx: Deco
         .priority_fee = priority,
         .upfront_fee = @intCast(upfront),
         .blob_gas = blob_gas,
-        .blob_fee = @intCast(blob_fee),
+        .blob_fee = if (payment == .value_only) 0 else @intCast(blob_fee),
         .calldata_floor = if (block.fork.atLeast(.prague)) @intCast(quote.calldata_floor) else 0,
     } };
 }

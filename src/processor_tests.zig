@@ -350,3 +350,72 @@ fn emptyAllocationScenario(allocator: std.mem.Allocator) !void {
 test "empty-root transaction rolls nonce, fees and value back on every host allocation failure" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, emptyAllocationScenario, .{});
 }
+
+test "test transaction requires only value and preserves signed gas price without paying fees" {
+    var world = state.World.init(std.testing.allocator);
+    defer world.deinit();
+    // BASEFEE, GASPRICE and the sender balance as seen during execution.
+    try world.setCode(target, &.{ 0x48, 0x3a, 0x33, 0x31, 0x00 });
+    var processor = Processor.init(&world, .{});
+    defer processor.deinit();
+    const block: rules.Block = .{ .coinbase = beneficiary, .base_fee = 11 };
+    var env: @import("executor.zig").TestHost.Environment = .{ .coinbase = beneficiary, .base_fee = 11, .blob_base_fee = 1 };
+    const tx: rules.Decoded = .{
+        .kind = .dynamic_fee,
+        .chain_id = 1,
+        .sender = sender,
+        .nonce = 0,
+        .to = target,
+        .value = 7,
+        .gas_limit = 50000,
+        .fee = .{ .dynamic = .{ .max_fee = 10, .max_priority_fee = 3 } },
+    };
+    try world.setBalance(sender, 6);
+    try std.testing.expectEqual(rules.Invalid.insufficient_balance, (try processor.executeTest(tx, &env, &.{})).invalid);
+    try std.testing.expectEqual(0, world.getNonce(sender));
+    try world.setBalance(sender, 7);
+    var usage: rules.Usage = .{};
+    try std.testing.expectEqual(rules.Invalid.fee_cap_below_base_fee, (try processor.execute(tx, block, &usage)).invalid);
+    try std.testing.expectEqual(rules.Invalid.insufficient_balance, (try processor.execute(tx, .{}, &usage)).invalid);
+    const result = (try processor.executeTest(tx, &env, &.{})).executed;
+    try std.testing.expectEqual(engine.Status.success, result.status);
+    try std.testing.expectEqualSlices(u256, &.{ 0, 3, 0 }, result.stack);
+    try std.testing.expectEqual(0, world.getBalance(sender));
+    try std.testing.expectEqual(7, world.getBalance(target));
+    try std.testing.expectEqual(0, world.getBalance(beneficiary));
+    try std.testing.expectEqual(1, world.getNonce(sender));
+    try std.testing.expectEqual(rules.Invalid.nonce_mismatch, (try processor.executeTest(tx, &env, &.{})).invalid);
+    var next = tx;
+    next.nonce = 1;
+    next.value = 0;
+    env.base_fee_overridden = true;
+    env.gas_price_overridden = true;
+    const overridden = (try processor.executeTest(next, &env, &.{})).executed;
+    try std.testing.expectEqualSlices(u256, &.{ 11, 0, 0 }, overridden.stack);
+}
+
+test "test transaction meters gas and validates blob fees without requiring a fee reserve" {
+    var world = state.World.init(std.testing.allocator);
+    defer world.deinit();
+    try world.setCode(target, &.{ 0x60, 0x01, 0x00 });
+    var processor = Processor.init(&world, .{});
+    defer processor.deinit();
+    var tx: rules.Decoded = .{
+        .kind = .blob,
+        .chain_id = 1,
+        .sender = sender,
+        .nonce = 0,
+        .to = target,
+        .gas_limit = 21000,
+        .fee = .{ .dynamic = .{ .max_fee = 7, .max_priority_fee = 8 } },
+        .blob = .{ .max_fee = 1, .hashes = &.{@as(u256, 1) << 248} },
+    };
+    try std.testing.expectEqual(rules.Invalid.tip_above_fee_cap, (try processor.executeTest(tx, &.{ .blob_base_fee = 1 }, &.{})).invalid);
+    tx.fee.dynamic.max_priority_fee = 2;
+    try std.testing.expectEqual(rules.Invalid.blob_fee_cap_below_base_fee, (try processor.executeTest(tx, &.{ .blob_base_fee = 2 }, &.{})).invalid);
+    const result = (try processor.executeTest(tx, &.{ .blob_base_fee = 1 }, &.{})).executed;
+    try std.testing.expectEqual(engine.Status.exception, result.status);
+    try std.testing.expectEqual(engine.Fault.out_of_gas, result.reason.?);
+    try std.testing.expectEqual(1, world.getNonce(sender));
+    try std.testing.expectEqual(0, world.getBalance(sender));
+}

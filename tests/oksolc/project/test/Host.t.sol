@@ -19,7 +19,10 @@ abstract contract WithVm {
 }
 
 contract BalanceChange is WithVm {
+    bool public changed;
+
     function dealAndRevert(address account) external {
+        changed = true;
         vm.deal(account, 99);
         revert("host state rollback");
     }
@@ -58,13 +61,15 @@ contract HostSuite is WithVm {
     function testHostRollback() external {
         (bool ok,) = address(changer).call(abi.encodeCall(BalanceChange.dealAndRevert, (address(this))));
         assert(!ok);
-        assert(address(this).balance == 10);
+        assert(!changer.changed());
+        assert(address(this).balance == 99);
     }
 
     function testExpectedRevert() external {
         vm.expectRevert(bytes("host state rollback"));
         changer.dealAndRevert(address(this));
-        vm.assertEq(address(this).balance, 10);
+        assert(!changer.changed());
+        vm.assertEq(address(this).balance, 99);
     }
 
     function testPrankContext() external {

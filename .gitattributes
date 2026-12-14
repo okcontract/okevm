@@ -1,0 +1,2 @@
+third_party/** -text
+tests/oksolc/project/test/resources/fixture.txt -text

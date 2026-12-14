@@ -533,7 +533,8 @@ pub const Executor = struct {
         const ripemd_touched = context.ripemd_touched;
         errdefer context.ripemd_touched = ripemd_touched;
         const tracking = context.track_test_access;
-        context.track_test_access = if (self.test_host) |host| host.isolate else false;
+        // A signed test transaction can merge accesses in either isolation mode.
+        context.track_test_access = self.test_host != null;
         defer context.track_test_access = tracking;
         self.running = true;
         defer self.running = false;

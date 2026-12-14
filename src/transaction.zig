@@ -55,7 +55,7 @@ pub const Transaction = struct {
     originals: std.AutoHashMap(StorageKey, u256),
     transient: std.AutoHashMap(StorageKey, u256),
     warm_addresses: AddressSet,
-    // Isolated tests distinguish a previously loaded cold account from one
+    // Nested test transactions distinguish a loaded cold account from one
     // first encountered in a child. Loading survives a reverted EVM frame.
     test_loaded_addresses: AddressSet,
     track_test_access: bool = false,
@@ -203,6 +203,16 @@ pub const Transaction = struct {
         self.dropLogs(mark.logs_len);
         self.refund = mark.refund;
         self.checkpoints.items.len -= 1;
+    }
+
+    /// Keep the pre-execution writes of a failed signed test transaction
+    /// when the native frame reverts to report its error. The caller and
+    /// trial still own the undo entries. Logs and refunds remain scoped.
+    pub fn retainTestWrites(self: *Transaction) !void {
+        try self.active();
+        const marks = self.checkpoints.items;
+        if (marks.len == 0) return error.InvalidCheckpoint;
+        marks[marks.len - 1].undo_len = self.undo.items.len;
     }
 
     pub fn snapshotTestState(self: *const Transaction) !TestState {
@@ -730,6 +740,26 @@ pub const Transaction = struct {
         if (self.isWarmAccount(address)) return false;
         if (self.track_test_access) try self.test_loaded_addresses.put(address, {});
         return self.markAddress(address, .warm_address);
+    }
+
+    /// Signed test transactions retain their accesses across enclosing call
+    /// reverts. Do not journal these additions. Restart still clears both maps.
+    /// Accounts already loaded by the caller keep their previous warmth, while
+    /// storage slots merge independently, as for an isolated harness call.
+    pub fn retainTestAccesses(self: *Transaction, nested: *const Transaction) !void {
+        try self.active();
+        try self.retainTestAccount(nested.sender);
+        if (nested.recipient) |address| try self.retainTestAccount(address);
+        var addresses = nested.warm_addresses.keyIterator();
+        while (addresses.next()) |address| try self.retainTestAccount(address.*);
+        var slots = nested.warm_storage.keyIterator();
+        while (slots.next()) |slot| try self.warm_storage.put(slot.*, {});
+    }
+
+    fn retainTestAccount(self: *Transaction, address: Address) !void {
+        if (self.isWarmAccount(address) or self.test_loaded_addresses.contains(address)) return;
+        try self.test_loaded_addresses.put(address, {});
+        try self.warm_addresses.put(address, {});
     }
 
     pub fn coolTestAccount(self: *Transaction, address: Address) !void {

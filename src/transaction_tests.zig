@@ -367,6 +367,63 @@ test "isolated child accesses merge warm slots and preserve the harness's cold a
     try std.testing.expect(!tx.isWarmStorage(0x300, 42));
 }
 
+test "retained test writes stay in the caller journal and exclude logs and refunds" {
+    var world = state.World.init(std.testing.allocator);
+    defer world.deinit();
+    var tx = try Transaction.init(&world, .{ .sender = sender, .recipient = recipient });
+    defer tx.deinit();
+    try std.testing.expectError(error.InvalidCheckpoint, tx.retainTestWrites());
+    const parent = try tx.checkpoint();
+    const native = try tx.checkpoint();
+    try tx.incrementNonce(sender);
+    try tx.appendLog(recipient, &.{}, "discarded");
+    try tx.addRefund(1);
+    try tx.retainTestWrites();
+    try tx.setNonce(recipient, 4);
+    try tx.revertCheckpoint(native);
+    try std.testing.expectEqual(1, world.getNonce(sender));
+    try std.testing.expectEqual(0, world.getNonce(recipient));
+    try std.testing.expectEqual(0, tx.logs.items.len);
+    try std.testing.expectEqual(0, tx.refund);
+    try tx.revertCheckpoint(parent);
+    try std.testing.expectEqual(0, world.getNonce(sender));
+}
+
+test "signed transaction warmth survives a call revert but ends with the trial" {
+    const allocator = std.testing.allocator;
+    var world = state.World.init(allocator);
+    defer world.deinit();
+    var tx = try Transaction.init(&world, .{ .sender = sender, .recipient = recipient });
+    defer tx.deinit();
+    tx.track_test_access = true;
+    const prior = try tx.checkpoint();
+    _ = try tx.warmAccount(external);
+    try tx.revertCheckpoint(prior);
+
+    var staged = state.World.init(allocator);
+    defer staged.deinit();
+    var nested = try Transaction.init(&staged, .{ .sender = 0x400, .recipient = external });
+    defer nested.deinit();
+    _ = try nested.warmAccount(0x500);
+    _ = try nested.warmStorage(external, 42);
+    try nested.commit();
+
+    const enclosing = try tx.checkpoint();
+    _ = try tx.warmAccount(0x600);
+    try tx.retainTestAccesses(&nested);
+    try tx.revertCheckpoint(enclosing);
+    try std.testing.expect(tx.isWarmAccount(0x400));
+    try std.testing.expect(tx.isWarmAccount(0x500));
+    try std.testing.expect(!tx.isWarmAccount(0x600));
+    try std.testing.expect(!tx.isWarmAccount(external));
+    try std.testing.expect(tx.isWarmStorage(external, 42));
+    tx.abort();
+    try tx.restart(.{ .sender = sender, .recipient = recipient });
+    try std.testing.expect(!tx.isWarmAccount(0x400));
+    try std.testing.expect(!tx.isWarmAccount(0x500));
+    try std.testing.expect(!tx.isWarmStorage(external, 42));
+}
+
 test "isolated test transactions finalize accounts and preserve an enclosing rollback" {
     const allocator = std.testing.allocator;
     var world = state.World.init(allocator);

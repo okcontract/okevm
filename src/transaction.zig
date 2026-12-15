@@ -21,7 +21,8 @@ pub const Options = struct {
     fork: Spec = .cancun,
     profile: @import("profile.zig").Profile = .ethereum,
 };
-pub const Warmth = enum(u8) { transaction, system };
+/// Test senders and recipients start warm but can be cooled and restored.
+pub const Warmth = enum(u8) { transaction, system, test_harness };
 pub const Log = struct {
     address: Address,
     topics: [4]u256 = @splat(0),
@@ -97,10 +98,7 @@ pub const Transaction = struct {
             .selfdestructed = .init(world.allocator),
         };
         errdefer self.deinit();
-        for (options.access_list) |entry| {
-            try self.warm_addresses.put(entry.address, {});
-            for (entry.slots) |slot| try self.warm_storage.put(.{ .address = entry.address, .slot = slot }, {});
-        }
+        try self.seedWarmth(options.access_list);
         return self;
     }
 
@@ -156,9 +154,25 @@ pub const Transaction = struct {
         self.world.transaction_active = true;
         self.world.transaction_sequence = identity;
         errdefer self.abort();
-        for (options.access_list) |entry| {
+        try self.seedWarmth(options.access_list);
+    }
+
+    fn seedWarmth(self: *Transaction, access_list: []const AccessListEntry) !void {
+        if (self.warmth == .test_harness)
+            try seedTestAccounts(&self.warm_addresses, &self.test_loaded_addresses, self.sender, self.recipient);
+        for (access_list) |entry| {
             try self.warm_addresses.put(entry.address, {});
             for (entry.slots) |slot| try self.warm_storage.put(.{ .address = entry.address, .slot = slot }, {});
+        }
+    }
+
+    // The two roles can be the same account in an isolated self-call.
+    // Cooling changes its access cost while it stays loaded by the caller.
+    fn seedTestAccounts(warm: *AddressSet, loaded: *AddressSet, sender: Address, recipient: ?Address) !void {
+        for ([_]?Address{ sender, recipient }) |item| {
+            const address = item orelse continue;
+            try warm.put(address, {});
+            try loaded.put(address, {});
         }
     }
 
@@ -249,6 +263,9 @@ pub const Transaction = struct {
         try self.undo.ensureUnusedCapacity(self.allocator, 1);
         const saved = try self.allocator.create(journal.TestTransaction);
         saved.* = .{ .active = .init(self.allocator), .undo_start = self.undo.items.len, .sender = sender, .recipient = recipient };
+        errdefer saved.deinit(self.allocator);
+        if (self.warmth == .test_harness)
+            try seedTestAccounts(&saved.active.warm_addresses, &saved.active.test_loaded_addresses, sender, recipient);
         self.next_test_scope = sequence;
         saved.active.scope = .{ .transaction = self.identity, .frame = sequence };
         self.exchangeTestTransaction(saved);
@@ -704,8 +721,11 @@ pub const Transaction = struct {
     }
 
     pub fn isWarmAccount(self: *const Transaction, address: Address) bool {
-        if (self.profile == .arbitrum_elara and self.warmth == .transaction and @import("arb_dispatch.zig").isPrecompile(address)) return true;
-        if (self.recipient == address or (self.warmth == .transaction and (address == self.sender or address == self.coinbase or self.fork.isPrecompile(address) or (self.profile == .base_denim and @import("base_dispatch.zig").isStatic(address))))) return true;
+        if (self.warmth == .system) return self.recipient == address or self.warm_addresses.contains(address);
+        if (self.warmth == .transaction and (self.recipient == address or self.sender == address)) return true;
+        if (address == self.coinbase or self.fork.isPrecompile(address)) return true;
+        if (self.profile == .arbitrum_elara and @import("arb_dispatch.zig").isPrecompile(address)) return true;
+        if (self.profile == .base_denim and @import("base_dispatch.zig").isStatic(address)) return true;
         return self.warm_addresses.contains(address);
     }
 

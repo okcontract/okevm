@@ -345,6 +345,64 @@ fn restartAllocationScenario(allocator: std.mem.Allocator) !void {
 test "restart allocation failures release the world and preserve ownership" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, restartAllocationScenario, .{});
 }
+
+test "only a test harness can cool its transaction sender and recipient" {
+    var world = state.World.init(std.testing.allocator);
+    defer world.deinit();
+    var tx = try Transaction.init(&world, .{ .sender = sender, .recipient = recipient });
+    defer tx.deinit();
+    for ([_]state.Address{ sender, recipient }) |address| {
+        try tx.coolTestAccount(address);
+        try std.testing.expect(tx.isWarmAccount(address));
+    }
+    tx.abort();
+    try tx.restart(.{ .sender = sender, .recipient = recipient, .coinbase = external, .warmth = .test_harness });
+    for ([_]state.Address{ sender, recipient }) |address| {
+        try std.testing.expect(tx.isWarmAccount(address));
+        try tx.coolTestAccount(address);
+        try std.testing.expect(!tx.isWarmAccount(address));
+        try std.testing.expect(tx.test_loaded_addresses.contains(address));
+    }
+    for ([_]state.Address{ external, 2 }) |address| {
+        try tx.coolTestAccount(address);
+        try std.testing.expect(tx.isWarmAccount(address));
+    }
+    tx.abort();
+    try tx.restart(.{ .sender = sender, .recipient = recipient, .coinbase = external, .warmth = .system });
+    try std.testing.expect(tx.isWarmAccount(recipient));
+    try std.testing.expect(!tx.isWarmAccount(sender));
+    try std.testing.expect(!tx.isWarmAccount(external));
+    try std.testing.expect(!tx.isWarmAccount(2));
+}
+
+fn isolatedSelfCall(allocator: std.mem.Allocator) !void {
+    var world = state.World.init(allocator);
+    defer world.deinit();
+    var tx = try Transaction.init(&world, .{ .sender = sender, .recipient = recipient, .warmth = .test_harness });
+    defer tx.deinit();
+    const enclosing = try tx.checkpoint();
+    try tx.coolTestAccount(recipient);
+    const child = tx.beginTestTransaction(recipient, recipient) catch |err| {
+        try std.testing.expectEqual(sender, tx.sender);
+        try std.testing.expectEqual(0, tx.test_scope.frame);
+        try std.testing.expect(!tx.isWarmAccount(recipient));
+        return err;
+    };
+    try std.testing.expect(tx.isWarmAccount(recipient));
+    try tx.coolTestAccount(recipient);
+    try std.testing.expect(!tx.isWarmAccount(recipient));
+    try std.testing.expect(tx.test_loaded_addresses.contains(recipient));
+    try std.testing.expect(try tx.warmAccount(recipient));
+    try tx.endTestTransaction(child);
+    try std.testing.expect(!tx.isWarmAccount(recipient));
+    try tx.revertCheckpoint(enclosing);
+    try std.testing.expect(tx.isWarmAccount(recipient));
+}
+
+test "isolated self-call warmth is scoped and allocation failures preserve the caller" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, isolatedSelfCall, .{});
+}
+
 test "isolated child accesses merge warm slots and preserve the harness's cold accounts" {
     var world = state.World.init(std.testing.allocator);
     defer world.deinit();

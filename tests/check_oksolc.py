@@ -100,14 +100,18 @@ def main():
         "testCreateCollision()": "passed",
         "testUnfundedCallHasNoRevertData()": "failed",
     })
-    # The low-level CALL returns false and the fixture's assert(success) panics.
-    if early["testUnfundedCallHasNoRevertData()"]["detail"] != "panic 0x1":
-        raise ValueError(f"Expected an assertion panic after the unfunded CALL: {early}")
-    # Both fixtures discard the raw CREATE result and return normally.
-    check(run(binary, project, "--match-contract", "StrictCreateSuite"), {
-        "testSuccessfulRawCreateFailsExpectation()": "passed",
-        "testWrongRawCreateRevertFailsExpectation()": "passed",
+    # Preserve the original expectation failure even if the caller later panics.
+    if early["testUnfundedCallHasNoRevertData()"]["detail"] != "Error != expected error: 0x != 0x12345678":
+        raise ValueError(f"Missing revert mismatch after the unfunded CALL: {early}")
+    # Discarding CREATE's return value cannot discard a failed expectation.
+    creates = check(run(binary, project, "--match-contract", "StrictCreateSuite", exit_code=1), {
+        "testSuccessfulRawCreateFailsExpectation()": "failed",
+        "testWrongRawCreateRevertFailsExpectation()": "failed",
     })
+    if creates["testSuccessfulRawCreateFailsExpectation()"]["detail"] != "next call did not revert as expected":
+        raise ValueError(f"Missing expected revert failure for CREATE: {creates}")
+    if creates["testWrongRawCreateRevertFailsExpectation()"]["detail"] != "Error != expected error: 0xdeadbeef != 0x12345678":
+        raise ValueError(f"Missing revert mismatch for CREATE: {creates}")
     oversized = check(run(binary, project, "--match-contract", "HostOutputBudgetSuite", exit_code=1), {
         "testRandomBytesIncludesAbiOverheadInLimit()": "host_error",
     })["testRandomBytesIncludesAbiOverheadInLimit()"]

@@ -33,6 +33,9 @@ pub const TestHost = struct {
     isolate: bool = false,
     call: *const fn (?*anyopaque, *transaction.Transaction, Request, std.mem.Allocator, *std.ArrayList(u8)) anyerror!void,
     before_call: ?*const fn (?*anyopaque, CallEntry) anyerror!CallerOverride = null,
+    /// Notify a test host after creation checks and any caller override, so
+    /// constructor code can inherit the creator's test permissions.
+    enter_creation: ?*const fn (?*anyopaque, CreationEntry) anyerror!void = null,
     /// Observe an ordinary child attempt before its caller resumes, including
     /// failures before frame entry. Entered frames have finalized their journal
     /// checkpoint using the real EVM status.
@@ -48,6 +51,16 @@ pub const TestHost = struct {
         /// Gas visible to the caller on return from this host call, including
         /// unused forwarded gas. Direct host requests have no caller frame.
         caller_gas_left: ?u64 = null,
+        /// Code executing the host call, distinct from the storage account
+        /// during delegation. Direct requests have no caller frame.
+        caller_code: ?transaction.Address = null,
+    };
+
+    pub const CreationEntry = struct {
+        depth: u16,
+        creator: transaction.Address,
+        creator_code: transaction.Address,
+        address: transaction.Address,
     };
 
     pub const CallEntry = struct {
@@ -135,6 +148,7 @@ const Frame = struct {
     vm: engine.Vm,
     code: []const u8 = &.{},
     native_address: ?transaction.Address = null,
+    code_address: transaction.Address = 0,
     checkpoint: transaction.Checkpoint = undefined,
     is_creation: bool = false,
     forced_control: ?frame.Control = null,
@@ -246,6 +260,7 @@ pub const Executor = struct {
         // Native dispatch uses the original address. Delegation resolves one
         // code hop only, preserving the frame's execution/storage identity.
         const resolved = item.vm.delegationTarget(context, code_address) orelse code_address;
+        item.code_address = if (init_code == null) resolved else code_address;
         if (init_code == null and config.profile.requiresSystemCode(resolved) and context.world.getCode(resolved).len == 0) return error.MissingSystemContract;
         const analyzed = if (init_code == null and item.native_address == null) try context.world.getAnalyzedCode(resolved) else null;
         item.code = init_code orelse if (analyzed) |code| code.bytes else &.{};
@@ -295,6 +310,7 @@ pub const Executor = struct {
                         .depth = item.vm.frame_depth,
                         .caller = @truncate(config.caller),
                         .origin = @truncate(config.origin),
+                        .caller_code = if (self.depth > 1) self.frames.items[self.depth - 2].code_address else null,
                         .caller_gas_left = if (self.depth > 1) gas: {
                             const caller = &self.frames.items[self.depth - 2].vm;
                             break :gas caller.test_visible_gas orelse caller.gas + item.vm.gas;
@@ -725,6 +741,14 @@ pub const Executor = struct {
                             child.isolation = boundary;
                             child.intrinsic = tx_rules.messageIntrinsic(true, code);
                         }
+                        if (self.test_host) |host| if (host.enter_creation) |notify| {
+                            try notify(host.context, .{
+                                .depth = @intCast(self.depth - 1),
+                                .creator = @truncate(item.vm.config.address),
+                                .creator_code = item.code_address,
+                                .address = creation.address,
+                            });
+                        };
                         try context.touch(creation.address);
                         try context.transfer(creation.caller, creation.address, creation.value);
                     },

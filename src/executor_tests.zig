@@ -136,6 +136,56 @@ test "test host sees caller gas including unused forwarded gas" {
     }
 }
 
+test "host requests distinguish delegated code and report entered creations" {
+    const Capture = struct {
+        const implementation = 0x400;
+        calls: usize = 0,
+        created: ?state.Address = null,
+
+        fn call(context: ?*anyopaque, _: *transaction.Transaction, request: TestHost.Request, _: std.mem.Allocator, _: *std.ArrayList(u8)) !void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            try std.testing.expectEqual(root, request.caller);
+            try std.testing.expectEqual(implementation, request.caller_code.?);
+            self.calls += 1;
+        }
+
+        fn enter(context: ?*anyopaque, entry: TestHost.CreationEntry) !void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            try std.testing.expectEqual(root, entry.creator);
+            try std.testing.expectEqual(implementation, entry.creator_code);
+            try std.testing.expectEqual(2, entry.depth);
+            self.created = entry.address;
+        }
+    };
+    const allocator = std.testing.allocator;
+    var capture: Capture = .{};
+    var executor = Executor.initWithTestHost(allocator, .{}, .{
+        .addresses = &.{target},
+        .context = &capture,
+        .call = Capture.call,
+        .enter_creation = Capture.enter,
+    });
+    defer executor.deinit();
+    var world = state.World.init(allocator);
+    defer world.deinit();
+    var delegated: Program = .{};
+    defer delegated.deinit();
+    try delegated.call(.call, target, 0, 10_000, 0);
+    for (0..3) |_| try delegated.push(0);
+    try delegated.op(0xf0); // CREATE with empty init code
+    try world.setCode(Capture.implementation, delegated.bytes.items);
+    var program: Program = .{};
+    defer program.deinit();
+    try program.call(.delegatecall, Capture.implementation, 0, 100_000, 0);
+    try world.setCode(root, program.bytes.items);
+    var tx = try transaction.Transaction.init(&world, .{ .sender = sender, .recipient = root });
+    defer tx.deinit();
+    const result = try executor.run(&tx, .{ .caller = sender, .to = root });
+    try std.testing.expectEqual(evm.Status.success, result.status);
+    try std.testing.expectEqual(1, capture.calls);
+    try std.testing.expectEqual(@import("address.zig").create(root, 0), capture.created.?);
+}
+
 test "oversized Solidity suite deployment preserves protocol creation limits" {
     const allocator = std.testing.allocator;
     const handler = struct {

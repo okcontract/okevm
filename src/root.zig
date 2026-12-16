@@ -16,6 +16,7 @@ pub const World = state.World;
 pub const Transaction = transaction.Transaction;
 pub const Executor = @import("executor.zig").Executor;
 pub const TestHost = @import("executor.zig").TestHost;
+pub const TestSigner = @import("crypto/test_signer.zig").TestSigner;
 pub const DeploymentResult = @import("executor.zig").DeploymentResult;
 pub const address = @import("address.zig");
 pub const tx_rules = @import("tx_rules.zig");

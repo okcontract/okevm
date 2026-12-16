@@ -96,6 +96,46 @@ test "test host calls use root and nested checkpoints" {
     try std.testing.expectEqual(@as(u256, 42), world.getStorage(root, 1));
 }
 
+test "test host sees caller gas including unused forwarded gas" {
+    const Capture = struct {
+        fn call(context: ?*anyopaque, _: *transaction.Transaction, request: TestHost.Request, _: std.mem.Allocator, _: *std.ArrayList(u8)) !void {
+            const gas: *?u64 = @ptrCast(@alignCast(context.?));
+            gas.* = request.caller_gas_left;
+        }
+    };
+    const allocator = std.testing.allocator;
+    var observed: ?u64 = null;
+    var paused = false;
+    var executor = Executor.initWithTestHost(allocator, .{}, .{
+        .addresses = &.{target},
+        .context = &observed,
+        .call = Capture.call,
+        .pause_gas = &paused,
+    });
+    defer executor.deinit();
+    for ([_]u256{ 100, 100_000, std.math.maxInt(u256) }) |forwarded| {
+        var world = state.World.init(allocator);
+        defer world.deinit();
+        var program: Program = .{};
+        defer program.deinit();
+        try program.call(.call, target, 0, forwarded, 0);
+        try world.setCode(root, program.bytes.items);
+        for ([_]bool{ false, true }) |pause| {
+            paused = pause;
+            observed = null;
+            var tx = try transaction.Transaction.init(&world, .{ .sender = sender, .recipient = root });
+            defer tx.deinit();
+            const result = try executor.run(&tx, .{ .caller = sender, .to = root, .gas_limit = 200_000 });
+            try std.testing.expectEqual(evm.Status.success, result.status);
+            try std.testing.expectEqual(result.gas_remaining, observed.?);
+        }
+        var tx = try transaction.Transaction.init(&world, .{ .sender = sender, .recipient = target });
+        defer tx.deinit();
+        _ = try executor.run(&tx, .{ .caller = sender, .to = target });
+        try std.testing.expectEqual(null, observed);
+    }
+}
+
 test "oversized Solidity suite deployment preserves protocol creation limits" {
     const allocator = std.testing.allocator;
     const handler = struct {

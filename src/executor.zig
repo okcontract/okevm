@@ -45,6 +45,9 @@ pub const TestHost = struct {
         depth: u16,
         caller: transaction.Address,
         origin: transaction.Address = 0,
+        /// Gas visible to the caller on return from this host call, including
+        /// unused forwarded gas. Direct host requests have no caller frame.
+        caller_gas_left: ?u64 = null,
     };
 
     pub const CallEntry = struct {
@@ -292,6 +295,10 @@ pub const Executor = struct {
                         .depth = item.vm.frame_depth,
                         .caller = @truncate(config.caller),
                         .origin = @truncate(config.origin),
+                        .caller_gas_left = if (self.depth > 1) gas: {
+                            const caller = &self.frames.items[self.depth - 2].vm;
+                            break :gas caller.test_visible_gas orelse caller.gas + item.vm.gas;
+                        } else null,
                     }, item.vm.allocator, &item.vm.output) catch |err| {
                         if (err == error.TestHostReverted) return .revert;
                         return err;

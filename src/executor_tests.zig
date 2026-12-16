@@ -610,6 +610,37 @@ test "allocation errors unwind every scheduled frame and leave ancestor checkpoi
         try std.testing.checkAllAllocationFailures(std.testing.allocator, allocationScenario, .{isolate});
 }
 
+test "selected test host addresses participate in harness isolation" {
+    const handler = struct {
+        fn run(_: ?*anyopaque, _: *transaction.Transaction, _: TestHost.Request, _: std.mem.Allocator, _: *std.ArrayList(u8)) !void {}
+    };
+    const allocator = std.testing.allocator;
+    var program: Program = .{};
+    defer program.deinit();
+    try program.call(.call, target, 0, 100_000, 0);
+    try program.call(.staticcall, target, 0, 100_000, 0);
+    for ([_]bool{ true, false }) |isolate| {
+        for ([_]bool{ true, false }) |selected| {
+            var world = state.World.init(allocator);
+            defer world.deinit();
+            try world.setCode(root, program.bytes.items);
+            var tx = try transaction.Transaction.init(&world, .{ .sender = sender, .recipient = root, .warmth = .test_harness });
+            defer tx.deinit();
+            var executor = Executor.initWithTestHost(allocator, .{}, .{
+                .addresses = &.{target},
+                .isolated_addresses = if (selected) &.{target} else &.{},
+                .isolate = isolate,
+                .call = handler.run,
+            });
+            defer executor.deinit();
+            const result = try executor.run(&tx, .{ .caller = sender, .to = root });
+            try std.testing.expectEqual(evm.Status.success, result.status);
+            try std.testing.expectEqual(@as(u64, @intFromBool(isolate and selected)), world.getNonce(root));
+            try std.testing.expectEqual(!(isolate and selected), tx.isWarmAccount(target));
+        }
+    }
+}
+
 test "isolated harness calls have fresh storage originals, warmth and transient storage" {
     const Observation = struct {
         used: [2]u64 = undefined,

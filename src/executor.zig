@@ -31,6 +31,9 @@ pub const TestHost = struct {
     etched_delegations: bool = false,
     /// Execute direct CALL and CREATE from the test harness with transaction-local state.
     isolate: bool = false,
+    /// Host calls normally bypass isolation. These addresses use the ordinary
+    /// CALL and STATICCALL boundaries while retaining native dispatch.
+    isolated_addresses: []const transaction.Address = &.{},
     call: *const fn (?*anyopaque, *transaction.Transaction, Request, std.mem.Allocator, *std.ArrayList(u8)) anyerror!void,
     before_call: ?*const fn (?*anyopaque, CallEntry) anyerror!CallerOverride = null,
     /// Notify a test host after creation checks and any caller override, so
@@ -138,6 +141,11 @@ pub const TestHost = struct {
             config.arbitrum = if (self.arbitrum) |*l2| l2 else base_config.arbitrum;
         }
     };
+
+    fn isolates(self: TestHost, address: transaction.Address) bool {
+        return self.isolate and (!self.handles(address) or
+            std.mem.findScalar(transaction.Address, self.isolated_addresses, address) != null);
+    }
 
     fn handles(self: TestHost, address: transaction.Address) bool {
         return std.mem.findScalar(transaction.Address, self.addresses, address) != null;
@@ -641,7 +649,7 @@ pub const Executor = struct {
                         }, call.code_address);
                         const payer = caller_override.sender orelse calling_address;
                         const isolate = self.depth == 1 and caller_override.response == null and
-                            (if (self.test_host) |host| host.isolate and !host.handles(call.code_address) else false);
+                            (if (self.test_host) |host| host.isolates(call.code_address) else false);
                         if (isolate and call.kind == .staticcall) try context.coolTestAccesses();
                         const isolated_call = isolate and call.kind == .call;
                         if (isolated_call) {

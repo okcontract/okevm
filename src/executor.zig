@@ -593,6 +593,7 @@ pub const Executor = struct {
         if (message.static and message.value != 0) return error.StaticValueTransfer;
         if (init_code == null and config.profile.requiresSystemCode(message.to) and context.world.getCode(message.to).len == 0) return error.MissingSystemContract;
         if (init_code == null and !self.isNative(config, message.to) and context.world.getCode(message.to).len == 0) {
+            if (context.world.remote != null) try context.world.requireAvailable();
             // An empty root has no instructions, frame memory or code analysis
             // to prepare. Preserve the same checkpoint/touch/value effects and
             // host-error rollback as a scheduled frame. Creation/precompiles
@@ -630,6 +631,12 @@ pub const Executor = struct {
             item.vm.test_visible_gas = if (self.gasMeteringPaused()) item.vm.gas else null;
             var control = item.forced_control orelse try self.advance(item);
             item.forced_control = null;
+            // A provisional read can steer the next CALL or REVERT. Surface
+            // its error before a fork switch or rollback drops the overlay.
+            if (context.world.remote != null) {
+                @branchHint(.unlikely);
+                try context.world.requireAvailable();
+            }
             if (control != .exception and control != .yielded) self.restorePausedGas(item);
             if (control == .yielded) {
                 switch (item.vm.pending.?) {

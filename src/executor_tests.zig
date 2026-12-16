@@ -49,6 +49,64 @@ const Program = struct {
     }
 };
 
+test "a reverting frame cannot hide a failed read on a newly selected fork" {
+    const allocator = std.testing.allocator;
+    const Handler = struct {
+        local: transaction.TestState,
+        fork: transaction.TestState,
+
+        fn select(ctx: ?*anyopaque, tx: *transaction.Transaction, _: TestHost.Request, _: std.mem.Allocator, _: *std.ArrayList(u8)) !void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            try tx.exchangeTestState(&self.local, &self.fork, &.{root});
+        }
+        fn account(_: *anyopaque, _: std.mem.Allocator, _: state.Address) anyerror!?state.RemoteAccount {
+            return error.UpstreamRpcError;
+        }
+        fn slot(_: *anyopaque, _: std.mem.Allocator, _: state.Address, _: u256, _: [32]u8) anyerror!u256 {
+            unreachable;
+        }
+        fn blockHash(_: *anyopaque, _: u256) anyerror!u256 {
+            unreachable;
+        }
+    };
+    var handler: Handler = .{
+        .local = .{ .world = .init(allocator), .active = .init(allocator) },
+        .fork = .{ .world = .init(allocator), .active = .init(allocator) },
+    };
+    defer handler.local.deinit();
+    defer handler.fork.deinit();
+    handler.fork.world.remote = .{ .source = .{
+        .context = &handler,
+        .account = Handler.account,
+        .slot = Handler.slot,
+        .block_hash = Handler.blockHash,
+    } };
+    var world = state.World.init(allocator);
+    defer world.deinit();
+    var program: Program = .{};
+    defer program.deinit();
+    try program.call(.call, target, 0, 100_000, 0);
+    try program.push(0x400);
+    try program.op(0x31); // BALANCE reads from the new fork.
+    try program.push(0);
+    try program.push(0);
+    try program.op(0xfd); // REVERT restores the original world.
+    try world.setCode(root, program.bytes.items);
+    var executor = Executor.initWithTestHost(allocator, .{}, .{ .context = &handler, .addresses = &.{target}, .call = Handler.select });
+    defer executor.deinit();
+    var tx = try transaction.Transaction.init(&world, .{ .sender = sender, .recipient = root });
+    defer tx.deinit();
+    try std.testing.expectError(error.UpstreamRpcError, executor.run(&tx, .{ .caller = sender, .to = root, .gas_limit = 200_000 }));
+    try std.testing.expect(world.remote == null);
+    try std.testing.expectEqual(0, tx.checkpoints.items.len);
+    try tx.commit();
+
+    // An unavailable root code read must not take the empty-code shortcut.
+    world.remote = .{ .source = handler.fork.world.remote.?.source };
+    try tx.restart(.{ .sender = sender, .recipient = 0x400 });
+    try std.testing.expectError(error.UpstreamRpcError, executor.run(&tx, .{ .caller = sender, .to = 0x400, .gas_limit = 100_000 }));
+}
+
 test "test host calls use root and nested checkpoints" {
     const allocator = std.testing.allocator;
     const handler = struct {

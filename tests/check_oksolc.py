@@ -257,8 +257,12 @@ def main():
     setup = check(run(binary, project, "--match-contract", "BrokenSetup", exit_code=1), {"testUnreachable()": "failed"})
     if setup["testUnreachable()"]["phase"] != "setup":
         raise ValueError(f"Incorrect setup failure: {setup}")
-    for name in ("ConstructorArguments", "UnlinkedLibrary"):
-        check(run(binary, project, "--match-contract", name, exit_code=1), {"testUnreachable()": "unsupported"})
+    check(run(binary, project, "--match-contract", "ConstructorArguments", exit_code=1), {
+        "testUnreachable()": "unsupported",
+    })
+    check(run(binary, project, "--match-contract", "LinkedLibrary"), {
+        "testExternalLibraryCall()": "passed",
+    })
     absent = run(binary, project, "--match-test", "AbsentTest", exit_code=1)
     check(absent, {})
     if json.loads(absent.stdout)["timings"]["catalog_compile_ns"] != 0:

@@ -39,8 +39,8 @@ library ExternalLibrary {
     }
 }
 
-contract UnlinkedLibrary {
-    function testUnreachable() external view {
-        assert(ExternalLibrary.increment(block.number) > 0);
+contract LinkedLibrary {
+    function testExternalLibraryCall() external view {
+        assert(ExternalLibrary.increment(block.number) == block.number + 1);
     }
 }
